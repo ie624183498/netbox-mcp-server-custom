@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse, Response
 from netbox_mcp_server.config import Settings, configure_logging
 from netbox_mcp_server.netbox_client import NetBoxRestClient
 from netbox_mcp_server.netbox_types import NETBOX_OBJECT_TYPES
+from netbox_mcp_server.tools import register_tool_modules
 
 
 def parse_cli_args() -> dict[str, Any]:
@@ -1100,6 +1101,10 @@ def main() -> None:
     except Exception as e:
         logger.error(f"Failed to start MCP server: {e}")
         sys.exit(1)
+
+
+# 导入本模块时注册各功能模块的工具
+register_tool_modules(mcp, get_netbox_client)
 
 
 if __name__ == "__main__":
