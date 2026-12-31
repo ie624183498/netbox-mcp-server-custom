@@ -7,9 +7,9 @@
 > - Docker users: rebuild images with updated CMD
 > - See [CHANGELOG.md](https://github.com/netboxlabs/netbox-mcp-server/blob/main/CHANGELOG.md) for full details
 
-自定义This is a simple read-only [Model Context Protocol](https://modelcontextprotocol.io/) server for NetBox. It enables you to interact with your data in NetBox directly via LLMs that support MCP.
+自定义This is a [Model Context Protocol](https://modelcontextprotocol.io/) server for NetBox. It provides read-only query tools and write tools for managing racks, enabling LLMs that support MCP to interact with your data directly.
 
-The server is intentionally simple: easy to get started with, hard to misuse (read-only by default, no plugin surface), and easy to fork and adapt. Forking under Apache 2.0 is a first-class path for users who need capabilities beyond the project's scope.
+The server is intentionally simple: easy to get started with and easy to fork and adapt. The query tools are read-only; the only write operations are the explicit rack management tools described under [Rack management tools](#rack-management-tools). Forking under Apache 2.0 is a first-class path for users who need capabilities beyond the project's scope.
 
 ## Community
 
@@ -17,19 +17,34 @@ For chat, use cases, and general MCP discussion, join the NetBox community at [n
 
 ## Tools
 
-| Tool | Description |
-|------|-------------|
-| `netbox_get_objects` | Retrieves NetBox core objects based on their type and filters |
-| `netbox_get_object_by_id` | Gets detailed information about a specific NetBox object by its ID |
-| `netbox_get_changelogs` | Retrieves change history records (audit trail) based on filters |
-| `netbox_search_objects` | Searches NetBox objects by a text query, optionally limited by object type and returned fields |
-| `netbox_get_available_prefixes` | Finds free space inside a prefix, optionally split into blocks of a given prefix length, with an optional VRF check |
+| Tool | Read/Write | Description |
+|------|------------|-------------|
+| `netbox_get_objects` | Read | Retrieves NetBox core objects based on their type and filters |
+| `netbox_get_object_by_id` | Read | Gets detailed information about a specific NetBox object by its ID |
+| `netbox_get_changelogs` | Read | Retrieves change history records (audit trail) based on filters |
+| `netbox_search_objects` | Read | Searches NetBox objects by a text query, optionally limited by object type and returned fields |
+| `netbox_get_available_prefixes` | Read | Finds free space inside a prefix, optionally split into blocks of a given prefix length, with an optional VRF check |
+| `netbox_create_rack` | Write | Creates a rack in NetBox |
+| `netbox_update_rack` | Write | Partially updates a rack; only supplied fields are changed |
+| `netbox_delete_rack` | Write (destructive) | Deletes an empty rack; requires `confirm=True` |
+
+The five query tools are read-only. The three rack tools are the only write operations and set `readOnlyHint: false` in their MCP annotations. `netbox_update_rack` and `netbox_delete_rack` also set `idempotentHint: true`, and only `netbox_delete_rack` sets `destructiveHint: true`.
 
 > Note: Core NetBox object types are always available. Plugin object types can be auto-discovered. See [Plugin Object Type Discovery](#plugin-object-type-discovery). Advanced features (GraphQL, dynamic model discovery, etc.) are deliberately out of scope. See [CONTRIBUTING.md](https://github.com/netboxlabs/netbox-mcp-server/blob/main/CONTRIBUTING.md) for the full scope statement and rationale.
 
+### Rack management tools
+
+The rack tools are the only operations that modify NetBox. They act with the configured NetBox API token and are subject to that token's NetBox permissions.
+
+- `netbox_create_rack` creates a rack. `name` and `site_id` are required. Optional parameters are `facility_id`, `location_id`, `status`, `role_id`, `tenant_id`, `u_height`, and `description`. It returns the created rack, including its ID. The create tool does not currently accept `rack_type`; set it after creation using `netbox_update_rack`.
+- `netbox_update_rack` partially updates a rack. It requires `rack_id` and a non-empty `changes` object using NetBox write field names, for example `{"u_height": 45}` or `{"rack_type": 1}`. Supported fields are `name`, `facility_id`, `site`, `location`, `status`, `role`, `tenant`, `rack_type`, `width`, `u_height`, `starting_unit`, `desc_units`, `outer_width`, `outer_depth`, `outer_unit`, `weight`, `max_weight`, `weight_unit`, `serial`, `asset_tag`, `description`, `comments`, `custom_fields`, and `tags`. Only supplied fields are changed.
+- `netbox_delete_rack` deletes an empty rack. It requires `rack_id` and `confirm=True`, and refuses to delete a rack that still has devices. It returns a summary containing `rack_id`, `name`, and `deleted`.
+
+> **⚠️ Write access:** A read-only NetBox token can use the query tools but cannot perform the rack write operations. Grant the token only the rack add, change, or delete permissions that are actually needed. Before allowing an MCP client to use the write tools, confirm which racks it may modify; `netbox_delete_rack` is destructive and requires `confirm=True`.
+
 ## Usage
 
-1. Create a read-only API token in NetBox with sufficient permissions for the tool to access the data you want to make available via MCP.
+1. Create a NetBox API token with the permissions required for the tools you plan to use. The read-only query tools need read access only. To use the rack write tools, grant the token the corresponding NetBox permissions to add, change, or delete racks. Use a read-only token when write access is not needed.
 
 2. Install the server. The published package runs without a clone:
 
@@ -270,8 +285,8 @@ TLS protections appropriate for your deployment.
 By default every client shares the permissions of `NETBOX_TOKEN`. With
 `TOKEN_PASSTHROUGH=true`, each client sends its own NetBox API token instead, and the
 server makes every NetBox call with that token. NetBox then applies that user's
-object permissions, so two people using the same server only see what they could see
-in NetBox itself.
+object permissions, so read and rack write operations are limited to what that user
+is permitted to do in NetBox.
 
 ```bash
 export NETBOX_URL=https://netbox.example.com/
@@ -282,9 +297,10 @@ export TOKEN_PASSTHROUGH=true
 uv run netbox-mcp-server
 ```
 
-Each user creates an API token in NetBox (read-only is enough) and adds it to their
-client. Send it as `Bearer` even for v1 tokens; the server uses the right scheme
-towards NetBox.
+Each user creates an API token in NetBox with the permissions they need and adds it
+to their client. A read-only token is enough for the query tools; the rack write
+tools additionally require the corresponding rack permissions in NetBox. Send it as
+`Bearer` even for v1 tokens; the server uses the right scheme towards NetBox.
 
 ```bash
 claude mcp add --transport http netbox https://mcp.example.com/mcp \
@@ -432,7 +448,7 @@ docker run --rm \
 
 > **Note:** Docker containers require `TRANSPORT=http` since stdio transport doesn't work in containerized environments.
 
-> **⚠️ Security:** The HTTP transport has **no authentication** unless you set `MCP_AUTH_TOKEN` or use [token passthrough](#per-user-netbox-tokens-token-passthrough). Binding to `HOST=0.0.0.0` exposes read access to all NetBox data your token can see to anyone who can reach the port. Set a strong `MCP_AUTH_TOKEN` (clients then send `Authorization: Bearer <token>`) and terminate TLS at a reverse proxy or gateway before exposing the server to a network. A bearer token sent over plain HTTP can be intercepted, so TLS is required for real deployments.
+> **⚠️ Security:** The HTTP transport has **no authentication** unless you set `MCP_AUTH_TOKEN` or use [token passthrough](#per-user-netbox-tokens-token-passthrough). Binding to `HOST=0.0.0.0` exposes access to all NetBox data and rack operations your token is permitted to perform to anyone who can reach the port. Set a strong `MCP_AUTH_TOKEN` (clients then send `Authorization: Bearer <token>`) and terminate TLS at a reverse proxy or gateway before exposing the server to a network. A bearer token sent over plain HTTP can be intercepted, so TLS is required for real deployments.
 
 **Connecting to NetBox on your host machine:**
 
